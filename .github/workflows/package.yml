@@ -17,6 +17,10 @@ on:
         description: "Create a NEW installation seed if no saved seed exists (iPadOS 27 only)"
         type: boolean
         default: false
+      userdata:
+        description: "Unused placeholder so dispatch clients may pass it"
+        type: boolean
+        default: false
       data_seed_url:
         description: "Optional original data.dbr URL for an existing installation; otherwise use the saved cache"
         type: string
