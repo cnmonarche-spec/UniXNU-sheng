@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: UniXNU/UniXNU
-          ref: f383c9fad229bee0e9b2161fd05c6eaf78bc858e # core main 2026-12-04: R4 PIPT cache, gated arm64e optimizations, R16 driver pins
+          ref: 0f60ea2d4f4b51bfea561f227e49af60d5d26eaf # core 2026-12-02: same driver pins as working build + R4 PIPT/arm64e opts; avoids AdrenoMetal bfb49d4e PAC-rewrite failure
           path: UniXNU
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
