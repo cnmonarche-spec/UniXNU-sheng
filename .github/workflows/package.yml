@@ -132,6 +132,13 @@ jobs:
           if not path.is_file() and os.environ['INIT_DATA'] != 'true':
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
+      - name: wifi component sources
+        working-directory: device/drivers/Ath12kWifi
+        run: |
+          # 运行时构建 wpa_supplicant 会调用 tools/fetch-sources.py --check，
+          # 要求 deps/ 里已有锁定版本的 Linux/FreeBSD/supplicant 源码；先取下来。
+          python3 tools/fetch-sources.py
+          du -sh deps/* 2>/dev/null || true
       - name: package
         working-directory: device
         env:
@@ -195,3 +202,13 @@ jobs:
             UniXNU/out/sheng/*/*/payload/payload.img
             UniXNU/out/sheng/*/*/kernel/kernel.macho
             UniXNU/out/sheng/*/*/package.manifest.json
+      - name: build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ inputs.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/runtime/prepare-*/**/*.log
