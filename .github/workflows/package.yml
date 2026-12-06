@@ -135,9 +135,18 @@ jobs:
       - name: wifi component sources
         working-directory: device/drivers/Ath12kWifi
         run: |
-          # 运行时构建 wpa_supplicant 会调用 tools/fetch-sources.py --check，
-          # 要求 deps/ 里已有锁定版本的 Linux/FreeBSD/supplicant 源码；先取下来。
+          set -e
+          # 运行时构建 wpa_supplicant 会调用 tools/fetch-sources.py --check：
+          #   1) 需要 deps/ 下锁定版本的 Linux / FreeBSD / supplicant 源码；
+          #   2) FreeBSD 锁定的是一个 commit，而 releng/15.1 分支头会前进，首次 clone 后需校正到锁定 commit。
+          python3 tools/fetch-sources.py || true
+          PIN=$(python3 -c "import json;print(json.load(open('tools/source-lock.json'))['freebsd']['commit'])")
+          if [ -d deps/freebsd ] && [ "$(git -C deps/freebsd rev-parse HEAD)" != "$PIN" ]; then
+            git -C deps/freebsd fetch --depth 1 origin "$PIN" || git -C deps/freebsd fetch origin "$PIN"
+            git -C deps/freebsd checkout -q FETCH_HEAD
+          fi
           python3 tools/fetch-sources.py
+          python3 tools/fetch-sources.py --check
           du -sh deps/* 2>/dev/null || true
       - name: package
         working-directory: device
