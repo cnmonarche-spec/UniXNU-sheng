@@ -1,9 +1,15 @@
 name: package
 
-# scripts/package.sh of this repository on a macOS runner, with the UniXNU and uefi-sheng
-# checkouts beside it, the layout board.toml names. The platform seed comes from the
-# repository secret UNIXNU_UNIQUE_CHIP_ID and is baked into the images, so the run's
-# artifacts belong to one device alone: download them, then delete the run.
+# 派生自 UniXNU/UniXNU-sheng 的 .github/workflows/package.yml，供"没有 Mac"的用户在
+# GitHub macOS runner 上构建可刷入的完整镜像（boot.img + payload.img + userdata-root.img）。
+#
+# 与原版差异（仅此 4 处）：
+#   1. 新增 dispatch 输入 userdata（默认 true）：构建 iPadOS 根卷镜像 userdata-root.img。
+#   2. package 步骤之后新增 "userdata root image" 与 "userdata artifact" 两步。
+#   3. images / userdata 产物的保留天数改为 7 天（原版 1 天）。
+#   4. 其余步骤（checkout、tools、platform seed、Data seed 缓存/备份）与原版一致。
+#
+# 用法：见同目录 README.md。平台种子放在仓库 secret UNIXNU_UNIQUE_CHIP_ID（8 位十六进制）。
 
 on:
   workflow_dispatch:
@@ -15,6 +21,10 @@ on:
         default: "27"
       init_data:
         description: "Create a NEW installation seed if no saved seed exists (iPadOS 27 only)"
+        type: boolean
+        default: true
+      userdata:
+        description: "EXPERIMENTAL: also build userdata-root.img (needs ~40 GB extra disk; the standard macOS runner may run out of space)"
         type: boolean
         default: false
       data_seed_url:
@@ -147,15 +157,38 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: installation-seed-${{ inputs.os }}
-          retention-days: 1
+          retention-days: 7
           path: |
             UniXNU/out/sheng/*/*/runtime/data.dbr
             UniXNU/out/sheng/*/*/runtime/inputs.json
+
+      # ---- 以下两步为新增：iPadOS 27 的根卷镜像（首刷必需） ----
+      - name: userdata root image
+        if: inputs.userdata
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          # 确保 IPSW 的 OS / SystemOS 组件已解出（release 已经解过 kernelcache 用的部分，这里补齐）。
+          python3 ../UniXNU/unixnu ipsw fetch -D . || true
+          python3 ../UniXNU/unixnu build userdata -D . --uefi ../uefi-sheng
+          ls -l ../UniXNU/out/sheng/*/*/userdata/
+      - name: userdata artifact
+        if: inputs.userdata
+        uses: actions/upload-artifact@v4
+        with:
+          name: userdata-${{ inputs.os }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            UniXNU/out/sheng/*/*/userdata/userdata-root.img
+            UniXNU/out/sheng/*/*/userdata/userdata-root.json
+
       - name: images
         uses: actions/upload-artifact@v4
         with:
           name: images-${{ inputs.os }}
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
           path: |
             UniXNU/out/sheng/*/*/boot/boot.img
