@@ -1,4 +1,4 @@
-﻿name: package
+name: package
 
 # scripts/package.sh of this repository on a macOS runner, with the UniXNU and uefi-sheng
 # checkouts beside it, the layout board.toml names. The platform seed comes from the
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: UniXNU/UniXNU
-          ref: 47657585ad2b357de7d544e7bd94057d0cef6c13 # merged UniXNU #332 GPU/memory/display fixes and docs
+          ref: f383c9fad229bee0e9b2161fd05c6eaf78bc858e # core main 2026-12-04: R4 PIPT cache, gated arm64e optimizations, R16 driver pins
           path: UniXNU
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
