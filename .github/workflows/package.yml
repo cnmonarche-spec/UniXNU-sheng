@@ -148,6 +148,13 @@ jobs:
           python3 tools/fetch-sources.py
           python3 tools/fetch-sources.py --check
           du -sh deps/* 2>/dev/null || true
+      - name: proprietary firmware inputs
+        working-directory: device
+        run: |
+          # 运行时（VPU/devauth/触摸/键盘固件）从 proprietary-files.txt 的 @fetch 镜像取文件到 .cache/firmware，
+          # 不预先准备会在 payload 阶段以 "…is missing: extract it first with scripts/extract-files.py" 失败。
+          python3 scripts/extract-files.py
+          python3 scripts/extract-files.py --check
       - name: package
         working-directory: device
         env:
