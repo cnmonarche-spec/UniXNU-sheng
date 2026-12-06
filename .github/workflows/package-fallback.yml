@@ -210,23 +210,6 @@ jobs:
               if not any((p / ('NativeRamBlock.cpp' if name == 'RamBlock' else 'GeniSpi.h')).is_file() for p in matches):
                   raise SystemExit(why)
           PY
-      - name: patch rust-pac-rewrite for outlined callee-saved tail calls
-        run: |
-          python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path('UniXNU/scripts/rust-pac-rewrite.py')
-          text = p.read_text()
-          old = ("                tc_reason = verify_tail_call_br(data, pc, reg, address, name, vmaddr, fileoff)\n"
-                 "                if tc_reason is None:\n")
-          new = ("                tc_reason = verify_tail_call_br(data, pc, reg, address, name, vmaddr, fileoff)\n"
-                 "                if tc_reason is None and 'OUTLINED_FUNCTION_' in name and 19 <= reg <= 28:\n"
-                 "                    tc_reason = 'outlined_callee_saved_tail_call'\n"
-                 "                if tc_reason is None:\n")
-          if text.count(old) != 1:
-              raise SystemExit('unexpected rust-pac-rewrite revision')
-          p.write_text(text.replace(old, new, 1))
-          print('patched rust-pac-rewrite classifier for outlined callee-saved br')
-          PY
       - name: package
         working-directory: device
         env:
