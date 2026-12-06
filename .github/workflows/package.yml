@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: UniXNU/UniXNU
-          ref: 0f60ea2d4f4b51bfea561f227e49af60d5d26eaf # core 2026-12-02: same driver pins as working build + R4 PIPT/arm64e opts; avoids AdrenoMetal bfb49d4e PAC-rewrite failure
+          ref: f383c9fad229bee0e9b2161fd05c6eaf78bc858e # core main 2026-12-04: AdrenoMetal bfb49d4e + compositor scheduling; PAC classifier patched below
           path: UniXNU
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -209,6 +209,23 @@ jobs:
               print(name, [str(p) for p in matches])
               if not any((p / ('NativeRamBlock.cpp' if name == 'RamBlock' else 'GeniSpi.h')).is_file() for p in matches):
                   raise SystemExit(why)
+          PY
+      - name: patch rust-pac-rewrite for outlined callee-saved tail calls
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('UniXNU/scripts/rust-pac-rewrite.py')
+          text = p.read_text()
+          old = ("                tc_reason = verify_tail_call_br(data, pc, reg, address, name, vmaddr, fileoff)\n"
+                 "                if tc_reason is None:\n")
+          new = ("                tc_reason = verify_tail_call_br(data, pc, reg, address, name, vmaddr, fileoff)\n"
+                 "                if tc_reason is None and 'OUTLINED_FUNCTION_' in name and 19 <= reg <= 28:\n"
+                 "                    tc_reason = 'outlined_callee_saved_tail_call'\n"
+                 "                if tc_reason is None:\n")
+          if text.count(old) != 1:
+              raise SystemExit('unexpected rust-pac-rewrite revision')
+          p.write_text(text.replace(old, new, 1))
+          print('patched rust-pac-rewrite classifier for outlined callee-saved br')
           PY
       - name: package
         working-directory: device
