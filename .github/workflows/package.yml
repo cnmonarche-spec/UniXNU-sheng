@@ -240,6 +240,28 @@ jobs:
             done
             exit 1
           fi
+      - name: kernel logs on failure
+        if: failure()
+        run: |
+          out=UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27
+          for f in "$out"/logs/kernel-bootstrap.log "$out"/logs/kernel-build.log "$out"/logs/prelink*.log \
+                   "$out"/logs/archive-*.log "$out"/logs/component-*.log "$out"/logs/runtime.log; do
+            [ -f "$f" ] || continue
+            echo "===== $f"
+            grep -n -E 'error:|fatal error|Error |FAILED|undefined|not found' "$f" | tail -n 40 || true
+            echo "----- tail -----"
+            tail -n 60 "$f" || true
+          done
+      - name: build logs artifact
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: logs-${{ inputs.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/kernel/*.json
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         if: always() && inputs.os == '27' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles('UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27/runtime/data.dbr') != ''
         with:
