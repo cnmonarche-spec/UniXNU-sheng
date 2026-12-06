@@ -64,10 +64,10 @@ jobs:
       - name: tools
         run: |
           brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup blacktop/tap/ipsw
+          # 内核 C/Rust 构建必须用 Apple clang（Xcode），所以不要把这些 Homebrew 目录放进 PATH；
+          # unixnu 会自己通过 brew 的固定路径找到 lld-link/llvm-*。
           {
             echo "$HOME/.cargo/bin"
-            echo "/opt/homebrew/opt/llvm/bin"
-            echo "/opt/homebrew/opt/lld/bin"
             echo "/opt/homebrew/opt/bison/bin"
           } >> "$GITHUB_PATH"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
@@ -218,6 +218,14 @@ jobs:
             UniXNU/out/sheng/*/*/payload/payload.img
             UniXNU/out/sheng/*/*/kernel/kernel.macho
             UniXNU/out/sheng/*/*/package.manifest.json
+      - name: print failure logs
+        if: failure()
+        run: |
+          for f in UniXNU/out/sheng/*/*/kernel/*.failed.json UniXNU/out/sheng/*/*/tree/build/adreno-metal-bridge/build-*.log UniXNU/out/sheng/*/*/logs/*.log; do
+            [ -f "$f" ] || continue
+            echo "=== $f (tail) ==="
+            tail -n 120 "$f"
+          done
       - name: build logs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -227,4 +235,5 @@ jobs:
           if-no-files-found: ignore
           path: |
             UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/kernel/*.json
             UniXNU/out/sheng/*/*/runtime/prepare-*/**/*.log
