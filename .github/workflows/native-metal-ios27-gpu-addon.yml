@@ -1,0 +1,343 @@
+# Build the standalone NativeMetal V2 (NativeAdrenoMetalV2, zero m2v / zero Turnip) GPU addon
+# for Xiaomi Pad 6S Pro (sheng, SM8550, Adreno 740) on iPadOS 27.0.1 (24A446, arm64e).
+#
+# STATUS: DRAFT / UNTESTED. Produced by the 2026-12-07 build research
+#         (research/native-metal-build-plan.md). Nothing here has modified a GitHub repository
+#         or touched the tablet. Read section 5-6 of the plan before running it.
+#
+# What it does
+#   1) checks out the pinned NativeMetal V2 source (UniXNU/NativeMetal@f884d7ea, main),
+#   2) checks out the only public iPadOS-27 V2 builder (Allenwdk/UniXNU@c0d82c0, a fork of
+#      UniXNU/UniXNU; its scripts/build-native-metal-ios27.py is the uke-adapted build recipe and
+#      its scripts/rust-pac-rewrite.py is the one that accepts --retag-uuid),
+#   3) builds the compiler-only Mesa arm64e static archives from the pinned Mesa commit,
+#   4) links, 4 KiB-page signs and audits the arm64e flat bundle,
+#   5) packs a NGPUADD2 gpuaddon.bin with UniXNU's own scripts/make-gpu-addon.py.
+#
+# Artifacts: gpuaddon.bin, NativeAdrenoMetal.bundle.tar.gz, report.json.
+# gpuaddon.bin is then consumed by the image build:
+#     ./unixnu build payload --gpu-addon <gpuaddon.bin> [--owner-trust-cache <trust.bundle>]
+# (the payload builder derives the plugin CDHash from the addon itself and appends it to the
+#  owner trust cache - scripts/build-boot-runtime.py addon_hashes()).
+#
+# Pins (all verified fetchable by SHA on 2026-12-07):
+#   NativeMetal  f884d7ea60213e366d6b3da4d3427ac151b41ad2   main; PR #67 iPadOS GLES merged
+#   builder      c0d82c0a52884217aca1e56eecf35453675bf2f9   Allenwdk/UniXNU main
+#   framework    f383c9fad229bee0e9b2161fd05c6eaf78bc858e   UniXNU/UniXNU main (make-gpu-addon.py)
+#   Mesa         85fda3b36405bcaea8bffc64aa4f2651dc90770d   tree b72ff1eb鈥?(NativeMetal mesa_pin.json)
+name: native-metal-ios27-gpu-addon
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Write addons/NativeAdrenoMetal.publish (activation marker next to the bundle)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-metal-ios27-gpu-addon
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  MESA_COMMIT: 85fda3b36405bcaea8bffc64aa4f2651dc90770d
+  MESA_TREE: b72ff1eb2138026ed6aba524770899faabf7d7c8
+
+jobs:
+  gpu-addon:
+    name: NativeMetal V2 addon (iPadOS 27, arm64e)
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - name: Check out NativeMetal V2 source (pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: UniXNU/NativeMetal
+          ref: f884d7ea60213e366d6b3da4d3427ac151b41ad2
+          path: external/NativeMetal
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Check out iPadOS-27 V2 build script (community fork, pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Allenwdk/UniXNU
+          ref: c0d82c0a52884217aca1e56eecf35453675bf2f9
+          path: .work/framework
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Check out UniXNU core addon scripts (pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: UniXNU/UniXNU
+          ref: f383c9fad229bee0e9b2161fd05c6eaf78bc858e
+          path: .work/core
+          persist-credentials: false
+          fetch-depth: 1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.13'
+
+      - name: Preflight - Xcode, iPhoneOS SDK, private IOGPU, arm64e
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          echo "DEVELOPER_DIR=$(xcode-select -p)"
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          IOS_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          IOS_MAJOR="${IOS_VER%%.*}"
+          echo "iPhoneOS SDK ${IOS_VER} at ${IOS_SDK}"
+          {
+            echo "IOS_SDK=${IOS_SDK}"
+            echo "IOS_MAJOR=${IOS_MAJOR}"
+          } >> "$GITHUB_ENV"
+          # The V2 link line needs the private IOGPU framework stub from the iPhoneOS SDK.
+          test -f "$IOS_SDK/System/Library/PrivateFrameworks/IOGPU.framework/IOGPU.tbd" || {
+            echo "::error::iPhoneOS ${IOS_VER} SDK has no private IOGPU.tbd - V2 bundle cannot link (plan risk R2)"; exit 1; }
+          printf 'int nm_probe;\n' > /tmp/nm_probe.c
+          xcrun --sdk iphoneos clang -target "arm64e-apple-ios${IOS_MAJOR}.0" \
+            -isysroot "$IOS_SDK" -c /tmp/nm_probe.c -o /tmp/nm_probe.o
+          xcrun --sdk iphoneos clang -target "arm64e-apple-ios${IOS_MAJOR}.0" \
+            -isysroot "$IOS_SDK" -bundle /tmp/nm_probe.o -o /tmp/nm_probe.bundle \
+            -Wl,-undefined,dynamic_lookup
+          echo "arm64e iOS MH_BUNDLE link OK"
+
+      - name: Install build tools (llvm, bison, ninja, meson, Rust 1.98.0)
+        run: |
+          set -euo pipefail
+          brew install llvm bison ninja
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          # Install into the run's python3 (not a venv): Mesa's meson build calls the
+          # python3 it finds on PATH for its own generators, so Mako must be visible there.
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet \
+            -r .work/core/scripts/requirements-adreno-compiler.txt ninja
+          # The iPadOS-27 builder hardcodes ROOT/.cache/mesa-venv/bin for meson and ninja.
+          mkdir -p .work/framework/.cache/mesa-venv/bin
+          ln -sf "$(command -v meson)" .work/framework/.cache/mesa-venv/bin/meson
+          ln -sf "$(command -v ninja)" .work/framework/.cache/mesa-venv/bin/ninja
+          command -v rustup >/dev/null || {
+            echo "::error::rustup missing on this runner image (GitHub macOS images ship it); install it before running this workflow"; exit 1; }
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          "$HOME/.cargo/bin/cargo" +1.98.0 --version
+
+      - name: Restore Mesa source + compiler archives cache
+        id: mesa-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .work/mesa-src
+            .work/mesa-build-ios27
+            .work/framework/.cache/native-metal-mesa-85fda3b36405
+          key: native-metal-mesa-85fda3b36405-ios-v1
+
+      - name: Fetch pinned Mesa source (public mirrors)
+        run: |
+          set -euo pipefail
+          if [ ! -d .work/mesa-src/.git ]; then
+            git init -q .work/mesa-src
+            git -C .work/mesa-src remote add origin https://gitlab.freedesktop.org/mesa/mesa
+            git -C .work/mesa-src remote add mirror \
+              https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa
+          fi
+          if ! git -C .work/mesa-src cat-file -e "${MESA_COMMIT}^{commit}" 2>/dev/null; then
+            git -C .work/mesa-src fetch --depth 1 origin "${MESA_COMMIT}" || \
+              git -C .work/mesa-src fetch --depth 1 mirror "${MESA_COMMIT}"
+          fi
+          test "$(git -C .work/mesa-src rev-parse "${MESA_COMMIT}^{tree}")" = "${MESA_TREE}"
+          echo "Mesa ${MESA_COMMIT} tree ${MESA_TREE} present"
+
+      - name: Patch V2 frontend for the flat iPadOS bundle layout
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          src = pathlib.Path('external/NativeMetal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm')
+          text = src.read_text(encoding='utf-8')
+          anchor = '    NSString *exePath = [NSString stringWithUTF8String:info.dli_fname];\n'
+          assert text.count(anchor) == 1, 'unexpected NativeAdrenoMetalV2.mm revision'
+          flat = anchor + '''
+              // iPadOS flat bundle: <Extensions>/NativeAdrenoMetal.bundle/NativeAdrenoMetal; the
+              // activation marker sits beside the .bundle directory (addons/NativeAdrenoMetal.publish).
+              {
+                  NSString *flatDir = [[exePath stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
+                  NSString *flatMarker = [flatDir stringByAppendingPathComponent:@"NativeAdrenoMetal.publish"];
+                  if (access(flatMarker.fileSystemRepresentation, F_OK) == 0) {
+                      return YES;
+                  }
+              }
+          '''
+          text = text.replace(anchor, flat, 1)
+          src.write_text(text, encoding='utf-8')
+          print('patched nm_check_publish_marker for the flat iPadOS bundle layout')
+          PY
+
+      - name: Build arm64e NativeMetal V2 bundle (Mesa compiler archives + Rust + PAC)
+        run: |
+          set -euo pipefail
+          IOS_MAJOR="$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)"
+          python3 - "$IOS_MAJOR" <<'PY'
+          import pathlib, sys
+          major = sys.argv[1]
+          script = pathlib.Path('.work/framework/scripts/build-native-metal-ios27.py')
+          text = script.read_text(encoding='utf-8')
+          # Use the runner's iPhoneOS SDK major as the deployment target/minimum OS. The uke
+          # recipe hardcodes 27.0; on a runner whose SDK is older the hardcoded value would make
+          # clang/ld64 unhappy, while min-OS = SDK major still runs on iPadOS 27.0.1.
+          text = text.replace('arm64e-apple-ios27.0', f'arm64e-apple-ios{major}.0')
+          text = text.replace("IPHONEOS_DEPLOYMENT_TARGET='27.0'", f"IPHONEOS_DEPLOYMENT_TARGET='{major}.0'")
+          text = text.replace("'MinimumOSVersion': '27.0'", f"'MinimumOSVersion': '{major}.0'")
+          # sheng Adreno 740 chip_id; identity field only (AIR seed validation is unused here).
+          text = text.replace('0x43030b00', '0x43050a01')
+          script.write_text(text, encoding='utf-8')
+          print(f'patched build-native-metal-ios27.py for arm64e-apple-ios{major}.0')
+          PY
+          cd .work/framework
+          python3 scripts/build-native-metal-ios27.py \
+            --source "$GITHUB_WORKSPACE/external/NativeMetal" \
+            --header-sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            --link-sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            --mesa-git "$GITHUB_WORKSPACE/.work/mesa-src" \
+            --mesa-build "$GITHUB_WORKSPACE/.work/mesa-build-ios27" \
+            --jobs 4
+
+      - name: "Re-target bundle for the sheng kernel (drop-in: old plugin name and class)"
+        run: |
+          set -euo pipefail
+          BUILD="$GITHUB_WORKSPACE/.work/framework/build/native-metal-ios27"
+          test -x "$BUILD/NativeAdrenoMetalV2.bundle/NativeAdrenoMetalV2"
+          mv "$BUILD/NativeAdrenoMetalV2.bundle" "$BUILD/NativeAdrenoMetal.bundle"
+          mv "$BUILD/NativeAdrenoMetal.bundle/NativeAdrenoMetalV2" \
+             "$BUILD/NativeAdrenoMetal.bundle/NativeAdrenoMetal"
+          python3 - <<'PY'
+          import json, pathlib, plistlib, subprocess
+          major = subprocess.check_output(
+              ['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'], text=True).strip().split('.')[0]
+          bundle = pathlib.Path('.work/framework/build/native-metal-ios27/NativeAdrenoMetal.bundle')
+          info = plistlib.loads((bundle / 'Info.plist').read_bytes())
+          info.update({
+              'CFBundleIdentifier': 'org.blu-sharky.NativeAdrenoMetal',
+              'CFBundleExecutable': 'NativeAdrenoMetal',
+              # The sheng kernel publishes MetalPluginClassName = NativeAdrenoMetalDevice and the
+              # upstream V2 source defines exactly that class (NativeAdrenoMetalV2.mm:9669).
+              'NSPrincipalClass': 'NativeAdrenoMetalDevice',
+              'MinimumOSVersion': f'{major}.0',
+          })
+          (bundle / 'Info.plist').write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML))
+          build_file = bundle / 'gpu-build.json'
+          build = json.loads(build_file.read_text()) if build_file.is_file() else {}
+          build.update({
+              'driver': 'NativeAdrenoMetalV2',
+              'backend': 'native_adreno740',
+              'chip_id': '0x43050a01',
+              'target': f'arm64e-apple-ios{major}.0',
+              'm2v_runtime': False,
+              'turnip_runtime': False,
+          })
+          build_file.write_text(json.dumps(build, indent=2) + '\n')
+          print('rewrote Info.plist and gpu-build.json')
+          PY
+          codesign --force --sign - --pagesize 4096 \
+            --identifier org.blu-sharky.NativeAdrenoMetal "$BUILD/NativeAdrenoMetal.bundle"
+          codesign --verify --strict "$BUILD/NativeAdrenoMetal.bundle"
+          codesign --display --verbose=4 "$BUILD/NativeAdrenoMetal.bundle" 2> "$BUILD/sign.txt"
+          grep -q '^Page size=4096$' "$BUILD/sign.txt"
+          sed -n 's/^CDHash=//p' "$BUILD/sign.txt" | tee "$BUILD/cdhash.txt"
+
+      - name: Audit the linked executable (arm64e MH_BUNDLE, zero m2v/Turnip)
+        run: |
+          set -euo pipefail
+          EXE=".work/framework/build/native-metal-ios27/NativeAdrenoMetal.bundle/NativeAdrenoMetal"
+          file "$EXE"
+          otool -L "$EXE"
+          if otool -L "$EXE" | tail -n +2 | grep -Ei 'libvulkan|freedreno|turnip|metal2vulkan|m2v'; then
+            echo '::error::forbidden dylib linkage in V2 bundle'; exit 1
+          fi
+          if nm -u "$EXE" | grep -Ei 'metal2vulkan|_vk(Create|Destroy|Queue|Cmd)|_tu_'; then
+            echo '::error::forbidden Vulkan/Turnip symbols in V2 bundle'; exit 1
+          fi
+          python3 - <<'PY'
+          import pathlib, struct
+          exe = pathlib.Path('.work/framework/build/native-metal-ios27/NativeAdrenoMetal.bundle/NativeAdrenoMetal')
+          magic, cputype, subtype = struct.unpack_from('<III', exe.read_bytes()[:12], 0)
+          assert (magic, cputype, subtype & 0xffffff) == (0xfeedfacf, 0x100000c, 2), 'not an arm64e MH_BUNDLE'
+          print('arm64e MH_BUNDLE audit OK')
+          PY
+
+      - name: Pack NGPUADD2 GPU addon with UniXNU make-gpu-addon.py
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          ARGS=(--prefix addons --no-daemon)
+          if [ "${{ inputs.publish }}" = "true" ]; then ARGS+=(--publish); fi
+          ADRENO_PLUGIN_DIR="$GITHUB_WORKSPACE/.work/framework/build/native-metal-ios27" \
+            python3 .work/core/scripts/make-gpu-addon.py "${ARGS[@]}" out/gpuaddon.bin
+          tar -czf out/NativeAdrenoMetal.bundle.tar.gz \
+            -C .work/framework/build/native-metal-ios27 NativeAdrenoMetal.bundle
+
+      - name: Write report + step summary
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          root = pathlib.Path('.work/framework/build/native-metal-ios27')
+          exe = root / 'NativeAdrenoMetal.bundle/NativeAdrenoMetal'
+          addon = pathlib.Path('out/gpuaddon.bin')
+          cdhash = (root / 'cdhash.txt').read_text().strip()
+          report = {
+              'driver': 'NativeAdrenoMetalV2',
+              'source': 'UniXNU/NativeMetal@f884d7ea60213e366d6b3da4d3427ac151b41ad2',
+              'builder': 'Allenwdk/UniXNU@c0d82c0a52884217aca1e56eecf35453675bf2f9 '
+                         'scripts/build-native-metal-ios27.py',
+              'mesa': '85fda3b36405bcaea8bffc64aa4f2651dc90770d',
+              'bundle': 'NativeAdrenoMetal.bundle (flat, drop-in old plugin name)',
+              'executable_bytes': exe.stat().st_size,
+              'executable_sha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
+              'cdhash': cdhash,
+              'addon_bytes': addon.stat().st_size,
+              'addon_sha256': hashlib.sha256(addon.read_bytes()).hexdigest(),
+              'addon_magic': addon.read_bytes()[:8].decode('ascii', 'replace'),
+          }
+          pathlib.Path('out/report.json').write_text(json.dumps(report, indent=2) + '\n')
+          print(json.dumps(report, indent=2))
+          PY
+          {
+            echo '## NativeMetal V2 iPadOS 27 GPU addon'
+            echo ''
+            echo '```json'
+            cat out/report.json
+            echo '```'
+            echo ''
+            echo 'Feed to the image build with `./unixnu build payload --gpu-addon out/gpuaddon.bin`.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload GPU addon artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-metal-ios27-gpuaddon-${{ github.run_id }}
+          path: |
+            out/gpuaddon.bin
+            out/NativeAdrenoMetal.bundle.tar.gz
+            out/report.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Save Mesa cache
+        if: success() && steps.mesa-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .work/mesa-src
+            .work/mesa-build-ios27
+            .work/framework/.cache/native-metal-mesa-85fda3b36405
+          key: native-metal-mesa-85fda3b36405-ios-v1
