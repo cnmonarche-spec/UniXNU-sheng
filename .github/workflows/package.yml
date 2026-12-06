@@ -1,4 +1,4 @@
-name: package
+﻿name: package
 
 # scripts/package.sh of this repository on a macOS runner, with the UniXNU and uefi-sheng
 # checkouts beside it, the layout board.toml names. The platform seed comes from the
@@ -40,7 +40,7 @@ jobs:
     # macos-26 arm64 sat in the queue for 15 minutes and was cancelled four times
     # on 2026-12-03; macos-15 arm64 is a separate pool and still carries the
     # iphoneos SDK this build needs.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -289,3 +289,4 @@ jobs:
             UniXNU/out/sheng/*/*/payload/payload.img
             UniXNU/out/sheng/*/*/kernel/kernel.macho
             UniXNU/out/sheng/*/*/package.manifest.json
+
