@@ -133,7 +133,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
-          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          # Release v1.0.0 was cut with NativeMetal at this commit.
+          ref: 7b8620cbd28a257d87d67d1ce3298dd4ad7f8911
           path: NativeMetal
       - uses: actions/checkout@v4
         with:
